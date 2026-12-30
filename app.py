@@ -24,6 +24,7 @@ PORT = int(os.environ.get("EXPENSES_PORT", "8791"))
 HOST = os.environ.get("EXPENSES_HOST", "127.0.0.1")
 MAX_BILL = 25 * 1024 * 1024
 MAX_NOTE = 100_000  # characters; index.html has the same limit
+MAX_TITLE = 200  # same
 BILL_TYPES = {
     ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg", ".webp": "image/webp", ".heic": "image/heic",
@@ -52,9 +53,12 @@ def init():
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
     con.execute("""CREATE TABLE IF NOT EXISTS notes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL DEFAULT '',
         body TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
         updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))""")
+    if "title" not in [c["name"] for c in con.execute("PRAGMA table_info(notes)")]:
+        con.execute("ALTER TABLE notes ADD COLUMN title TEXT NOT NULL DEFAULT ''")  # made before notes had titles
     con.commit()
     con.close()
 
@@ -148,20 +152,24 @@ def all_notes():
 def save_note(d, note_id=None):
     """Create a note, or update one. Returns the stored note, or None if it no longer exists."""
     body = d.get("body") if isinstance(d, dict) else None
-    if not isinstance(body, str):
+    title = d.get("title") if isinstance(d, dict) else None  # None leaves a stored title as it is
+    if not isinstance(body, str) or not isinstance(title, (str, type(None))):
         raise ValueError("The note could not be read.")
+    if title and len(title) > MAX_TITLE:
+        raise ValueError(f"A title can have at most {MAX_TITLE} characters.")
     if len(body) > MAX_NOTE:
         raise ValueError(f"A note can have at most {MAX_NOTE:,} characters.")
-    if note_id is None and not body.strip():
+    if note_id is None and not (body.strip() or (title or "").strip()):
         raise ValueError("Write something first.")
     con = db()
     try:
         with con:
             if note_id is None:
-                note_id = con.execute("INSERT INTO notes (body) VALUES (?)", (body,)).lastrowid
+                note_id = con.execute("INSERT INTO notes (title, body) VALUES (?,?)", (title or "", body)).lastrowid
             else:
-                con.execute("UPDATE notes SET body=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
-                            " WHERE id=?", (body, note_id))
+                con.execute("UPDATE notes SET title=COALESCE(?, title), body=?,"
+                            " updated_at=strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id=?",
+                            (title, body, note_id))
         row = con.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
         return dict(row) if row else None
     finally:

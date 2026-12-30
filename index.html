@@ -58,6 +58,7 @@ nav a[aria-current]{color:var(--ink);font-weight:600;border-color:var(--accent)}
 #noteList span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #noteList small{font-weight:400;color:var(--soft)}
 #noNotes{color:var(--soft);margin:0}
+#noteTitle{margin:0 0 10px;padding:12px 20px;font-size:18px;font-weight:600;background:var(--panel);border-radius:10px}
 #noteBody{min-height:60vh;margin:0;padding:18px 20px;line-height:1.6;background:var(--panel);border-radius:10px}
 #noteMsg{font-size:14px;color:var(--soft)}
 #noteMsg.bad{color:var(--bad)}
@@ -114,7 +115,8 @@ nav a[aria-current]{color:var(--ink);font-weight:600;border-color:var(--accent)}
       <span id="noteMsg" role="status"></span>
       <button class="link" id="deleteNote" type="button">Delete note</button>
     </div>
-    <textarea id="noteBody" maxlength="100000" aria-label="Note" placeholder="Start writing. The first line becomes the title, and your note saves as you type."></textarea>
+    <input id="noteTitle" maxlength="200" aria-label="Note title" placeholder="Title" autocomplete="off">
+    <textarea id="noteBody" maxlength="100000" aria-label="Note" placeholder="Start writing. Your note saves as you type."></textarea>
   </section>
 </div>
 </main>
@@ -197,21 +199,25 @@ load().then(() => {
   if (last && !form.currency.value) form.currency.value = last.currency;
 }).catch(e => say(e.message, true));
 
-// Notes: each has {id, body, saved}. It needs saving while body differs from saved.
+// Notes: each has {id, title, body, savedTitle, savedBody}. It needs saving while either differs from its saved copy.
+// Without a title, the list shows the first line of the body.
 let notes = [], note = null, saving = false, saveTimer;
 const sayNote = (text, bad) => { $('noteMsg').textContent = text; $('noteMsg').className = bad ? 'bad' : ''; };
-const unsaved = () => notes.filter(n => n.body !== n.saved && (n.id || n.body.trim()));
+const blankNote = () => ({id: null, title: '', body: '', savedTitle: '', savedBody: ''});
+const hasText = n => !!(n.title.trim() || n.body.trim());
+const unsaved = () => notes.filter(n => (n.title !== n.savedTitle || n.body !== n.savedBody) && (n.id || hasText(n)));
+const showNote = () => { $('noteTitle').value = note.title; $('noteBody').value = note.body; };
 const sendJson = (path, method, data) => api(path, {method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)});
 
 function drawNotes() {
-  const q = $('noteSearch').value.trim().toLowerCase(), list = notes.filter(n => n.body.toLowerCase().includes(q));
+  const q = $('noteSearch').value.trim().toLowerCase(), list = notes.filter(n => (n.title + '\n' + n.body).toLowerCase().includes(q));
   $('noteList').hidden = !list.length;
   $('noNotes').hidden = !!list.length;
   $('noNotes').textContent = notes.length ? 'No notes match your search.' : 'No notes yet.';
   $('noteList').replaceChildren(...list.map(n => {
     const li = el('li'), b = el('button');
     b.type = 'button';
-    b.append(el('span', '', n.body.trim().split('\n')[0].slice(0, 120) || 'Empty note'),
+    b.append(el('span', '', n.title.trim() || n.body.trim().split('\n')[0].slice(0, 120) || 'Empty note'),
       el('small', '', n.updated_at ? new Date(n.updated_at).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) : 'Not saved yet'));
     if (n === note) b.setAttribute('aria-current', 'true');
     b.onclick = () => openNote(n);
@@ -223,10 +229,10 @@ function drawNotes() {
 
 function openNote(n) {
   saveNotes();
-  note = n || {id: null, body: '', saved: ''};
-  $('noteBody').value = note.body;
+  note = n || blankNote();
+  showNote();
   drawNotes();
-  $('noteBody').focus();
+  $(n ? 'noteBody' : 'noteTitle').focus();
 }
 
 async function saveNotes() {
@@ -237,15 +243,15 @@ async function saveNotes() {
   try {
     let n;
     while ((n = unsaved()[0])) {
-      const body = n.body;
+      const {title, body} = n;
       let r;
-      try { r = n.id ? await sendJson('/api/notes/' + n.id, 'PUT', {body}) : await sendJson('/api/notes', 'POST', {body}); }
+      try { r = n.id ? await sendJson('/api/notes/' + n.id, 'PUT', {title, body}) : await sendJson('/api/notes', 'POST', {title, body}); }
       catch (e) {
         if (!n.id || e.status !== 404) throw e;
         n.id = null; // deleted in another tab: keep this text as a new note
         continue;
       }
-      Object.assign(n, {id: r.id, updated_at: r.updated_at, saved: body});
+      Object.assign(n, {id: r.id, updated_at: r.updated_at, savedTitle: title, savedBody: body});
     }
     sayNote('Saved');
   } catch (e) {
@@ -256,14 +262,16 @@ async function saveNotes() {
   drawNotes();
 }
 
-$('noteBody').oninput = () => {
+$('noteTitle').oninput = $('noteBody').oninput = () => {
+  note.title = $('noteTitle').value;
   note.body = $('noteBody').value;
-  if (!notes.includes(note) && !note.body.trim()) return;
+  if (!notes.includes(note) && !hasText(note)) return;
   notes = [note, ...notes.filter(n => n !== note)];
   drawNotes();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNotes, 600);
 };
+$('noteTitle').onkeydown = ev => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); $('noteBody').focus(); } };
 $('newNote').onclick = () => { $('noteSearch').value = ''; openNote(); };
 $('noteSearch').oninput = drawNotes;
 $('deleteNote').onclick = async () => {
@@ -288,14 +296,14 @@ function showPage() {
   if (onNotes) $('noteBody').focus(); else saveNotes();
 }
 window.addEventListener('hashchange', showPage);
-$('noteBody').disabled = $('newNote').disabled = true; // until saved notes are loaded
+$('noteTitle').disabled = $('noteBody').disabled = $('newNote').disabled = true; // until saved notes are loaded
 $('deleteNote').hidden = true;
 showPage();
 api('/api/notes').then(rows => {
-  notes = rows.map(n => ({...n, saved: n.body}));
-  note = notes[0] || {id: null, body: '', saved: ''};
-  $('noteBody').value = note.body;
-  $('noteBody').disabled = $('newNote').disabled = false;
+  notes = rows.map(n => ({...n, savedTitle: n.title, savedBody: n.body}));
+  note = notes[0] || blankNote();
+  showNote();
+  $('noteTitle').disabled = $('noteBody').disabled = $('newNote').disabled = false;
   drawNotes();
   showPage();
 }).catch(e => sayNote(e.message, true));
