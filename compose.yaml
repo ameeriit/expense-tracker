@@ -1,0 +1,10 @@
+name: expense-tracker
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8791:8791"  # reachable from this Mac only
+    volumes:
+      - ./data:/data  # records and bills stay in this folder, outside the container
